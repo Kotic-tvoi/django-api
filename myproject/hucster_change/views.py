@@ -67,20 +67,24 @@ def _reserve_send_records(marketplace, items):
 
     for item in items:
         with transaction.atomic():
-            try:
-                record = HucksterSendRecord.objects.create(
-                    marketplace=marketplace,
-                    uid=item["uid"],
-                    catalog_id=item["id"],
-                    status="processing",
-                )
+            # get_or_create handles the unique-key race inside its own savepoint.
+            record, created = HucksterSendRecord.objects.get_or_create(
+                marketplace=marketplace,
+                uid=item["uid"],
+                defaults={
+                    "catalog_id": item["id"],
+                    "status": "processing",
+                },
+            )
+
+            if created:
                 reserved.append(record)
                 continue
-            except IntegrityError:
-                record = HucksterSendRecord.objects.select_for_update().get(
-                    marketplace=marketplace,
-                    uid=item["uid"],
-                )
+
+            record = HucksterSendRecord.objects.select_for_update().get(
+                marketplace=marketplace,
+                uid=item["uid"],
+            )
 
             # Повтор допускается после ошибки либо если процесс завис более 45 минут.
             # Успешно отправленные товары не отправляются повторно.
@@ -135,6 +139,8 @@ def _finish_send_records(records, results):
             "ошибка" in normalized_message
             or "error" in normalized_message
             or "кнопка отключена" in normalized_message
+            or "не удалось отправить запрос" in normalized_message
+            or "timeout" in normalized_message
         )
 
         record.message = message[:4000]
