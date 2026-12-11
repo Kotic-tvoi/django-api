@@ -21,3 +21,6 @@ run.log
 *.zip
 *.rar
 
+# Huckster browser session (contains authentication cookies)
+myproject/state.json
+**/state.json
