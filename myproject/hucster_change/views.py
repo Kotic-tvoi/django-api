@@ -31,7 +31,6 @@ async def _run_many_keys(keys, mp_key, concurrency, max_retries):
 
 
 def hucster_page(request):
-    """Панель Huckster: правила автоматизации и история отправок."""
     recent_records = list(HucksterSendRecord.objects.all()[:30])
     counts = {
         "wb": HucksterSendRecord.objects.filter(marketplace="wb", status="sent").count(),
@@ -58,47 +57,6 @@ def run_all_wb(request):
         keys, mp_key="wb", concurrency=CONCURRENCY, max_retries=MAX_RETRIES
     ))
     return JsonResponse(results, safe=False)
-
-
-def _resolve_requested_keys(raw_values):
-    """Принимает uid из constants.py, готовые 32-символьные id или массив."""
-    if isinstance(raw_values, str):
-        values = re.split(r"[\n,;]+", raw_values)
-    elif isinstance(raw_values, list):
-        values = raw_values
-    else:
-        return [], [], ["Передайте key/keys строкой или массивом"]
-
-    article_to_key = {
-        str(article).strip().casefold(): key
-        for key, article in product_keys.items()
-    }
-
-    resolved = []
-    unknown = []
-
-    for value in values:
-        if value is None:
-            continue
-
-        value = str(value).strip()
-        if not value:
-            continue
-
-        if value in product_keys:
-            key = value
-        elif value.casefold() in article_to_key:
-            key = article_to_key[value.casefold()]
-        elif HUCKSTER_KEY_RE.fullmatch(value):
-            key = value.lower()
-        else:
-            unknown.append(value)
-            continue
-
-        if key not in resolved:
-            resolved.append(key)
-
-    return resolved, unknown, []
 
 
 def _reserve_send_records(marketplace, items):
@@ -231,6 +189,74 @@ def _normalize_catalog_items(raw_items):
     return normalized, errors
 
 
+async def _process_send_items(marketplace, items):
+    reserved, skipped = await sync_to_async(
+        _reserve_send_records,
+        thread_sensitive=True,
+    )(marketplace, items)
+
+    if not reserved:
+        return {
+            "ok": True,
+            "mp": marketplace,
+            "requested": len(items),
+            "sent": 0,
+            "skipped": len(skipped),
+            "failed": 0,
+            "sentItems": [],
+            "skippedItems": skipped,
+            "failedItems": [],
+            "results": [],
+        }
+
+    keys_to_run = [record.catalog_id for record in reserved]
+
+    try:
+        results = await _run_many_keys(
+            keys_to_run,
+            mp_key=marketplace,
+            concurrency=CONCURRENCY,
+            max_retries=MAX_RETRIES,
+        )
+    except Exception as exc:
+        await sync_to_async(
+            _finish_send_records,
+            thread_sensitive=True,
+        )(reserved, [])
+        return {
+            "ok": False,
+            "mp": marketplace,
+            "requested": len(items),
+            "sent": 0,
+            "skipped": len(skipped),
+            "failed": len(reserved),
+            "error": "Не удалось выполнить проверку Huckster",
+            "details": str(exc),
+            "sentItems": [],
+            "skippedItems": skipped,
+            "failedItems": [],
+            "results": [],
+        }
+
+    sent, failed = await sync_to_async(
+        _finish_send_records,
+        thread_sensitive=True,
+    )(reserved, results)
+
+    return {
+        "ok": True,
+        "mp": marketplace,
+        "requested": len(items),
+        "sent": len(sent),
+        "skipped": len(skipped),
+        "failed": len(failed),
+        "sentItems": sent,
+        "skippedItems": skipped,
+        "failedItems": failed,
+        "results": results,
+    }
+
+
 @csrf_exempt
 @require_api_key
 async def catalog_api(request):
@@ -274,7 +300,6 @@ async def send_to_hucster(request):
         return JsonResponse({"error": "mp должен быть wb или ozon"}, status=400)
 
     raw_items = payload.get("items")
-
     if raw_items is not None:
         items, errors = _normalize_catalog_items(raw_items)
         if errors:
@@ -292,83 +317,48 @@ async def send_to_hucster(request):
         if raw_values is None:
             raw_values = payload.get("article")
 
-        keys, unknown, errors = _resolve_requested_keys(raw_values)
-        if errors:
-            return JsonResponse({"error": errors[0]}, status=400)
+        if isinstance(raw_values, str):
+            raw_values = re.split(r"[\n,;]+", raw_values)
+        if not isinstance(raw_values, list):
+            return JsonResponse({"error": "Передайте keys массивом или строкой"}, status=400)
+
+        article_to_key = {
+            str(article).strip().casefold(): key
+            for key, article in product_keys.items()
+        }
+        items = []
+        unknown = []
+
+        for value in raw_values:
+            value = str(value).strip()
+            if not value:
+                continue
+            if value in product_keys:
+                key = value
+            elif value.casefold() in article_to_key:
+                key = article_to_key[value.casefold()]
+            elif HUCKSTER_KEY_RE.fullmatch(value):
+                key = value.lower()
+            else:
+                unknown.append(value)
+                continue
+            items.append({"uid": product_keys.get(key, key), "id": key})
+
         if unknown:
             return JsonResponse({
                 "error": "Не удалось распознать часть uid или Huckster id",
                 "unknown": unknown,
             }, status=400)
 
-        items = [
-            {"uid": product_keys.get(key, key), "id": key}
-            for key in keys
-        ]
-
     if not items:
         return JsonResponse({"error": "Список товаров пуст"}, status=400)
 
-    reserved, skipped = await sync_to_async(
-        _reserve_send_records,
-        thread_sensitive=True,
-    )(marketplace, items)
-
-    if not reserved:
-        return JsonResponse({
-            "ok": True,
-            "mp": marketplace,
-            "requested": len(items),
-            "sent": 0,
-            "skipped": len(skipped),
-            "failed": 0,
-            "sentItems": [],
-            "skippedItems": skipped,
-            "failedItems": [],
-            "results": [],
-        })
-
-    keys_to_run = [record.catalog_id for record in reserved]
-
-    try:
-        results = await _run_many_keys(
-            keys_to_run,
-            mp_key=marketplace,
-            concurrency=CONCURRENCY,
-            max_retries=MAX_RETRIES,
-        )
-    except Exception as exc:
-        await sync_to_async(
-            _finish_send_records,
-            thread_sensitive=True,
-        )(reserved, [])
-        return JsonResponse({
-            "ok": False,
-            "error": "Не удалось выполнить проверку Huckster",
-            "details": str(exc),
-        }, status=502)
-
-    sent, failed = await sync_to_async(
-        _finish_send_records,
-        thread_sensitive=True,
-    )(reserved, results)
-
-    return JsonResponse({
-        "ok": True,
-        "mp": marketplace,
-        "requested": len(items),
-        "sent": len(sent),
-        "skipped": len(skipped),
-        "failed": len(failed),
-        "sentItems": sent,
-        "skippedItems": skipped,
-        "failedItems": failed,
-        "results": results,
-    })
+    result = await _process_send_items(marketplace, items)
+    return JsonResponse(result, status=200 if result.get("ok") else 502)
 
 
 async def run_selected(request):
-    """Ручной запуск по uid или id, включая товары из актуального Catalog_Get."""
+    """Ручной запуск по uid или id с учётом истории повторных отправок."""
     if request.method != "POST":
         return JsonResponse({"error": "Метод должен быть POST"}, status=405)
 
@@ -376,48 +366,76 @@ async def run_selected(request):
     if marketplace not in {"wb", "ozon"}:
         return JsonResponse({"error": "mp должен быть wb или ozon"}, status=400)
 
-    values = [value.strip() for value in request.POST.get("keys", "").splitlines() if value.strip()]
-    keys, unknown, errors = _resolve_requested_keys(values)
+    values = [
+        value.strip()
+        for value in request.POST.get("keys", "").splitlines()
+        if value.strip()
+    ]
+    if not values:
+        return JsonResponse({"error": "Список товаров пуст"}, status=400)
 
-    if errors:
-        return JsonResponse({"error": errors[0]}, status=400)
+    try:
+        catalog_items = await fetch_catalog_from_huckster()
+    except Exception as exc:
+        return JsonResponse({
+            "error": "Не удалось получить каталог для поиска uid/id",
+            "details": str(exc),
+        }, status=502)
+
+    by_uid = {
+        str(item.get("uid", "")).casefold(): item
+        for item in catalog_items
+    }
+    by_id = {
+        str(item.get("id", "")).lower(): item
+        for item in catalog_items
+    }
+    article_to_key = {
+        str(article).strip().casefold(): key
+        for key, article in product_keys.items()
+    }
+
+    items = []
+    unknown = []
+    seen = set()
+
+    for value in values:
+        normalized = value.casefold()
+        catalog_item = by_uid.get(normalized)
+
+        if catalog_item is None and HUCKSTER_KEY_RE.fullmatch(value):
+            catalog_item = by_id.get(value.lower())
+
+        if catalog_item is None:
+            key = value if value in product_keys else article_to_key.get(normalized)
+            if key:
+                catalog_item = by_id.get(key.lower())
+                if catalog_item is None:
+                    catalog_item = {
+                        "uid": product_keys[key],
+                        "id": key,
+                    }
+
+        if catalog_item is None:
+            unknown.append(value)
+            continue
+
+        uid = str(catalog_item.get("uid") or catalog_item.get("article") or "").strip()
+        catalog_id = str(catalog_item.get("id") or "").strip().lower()
+
+        if not uid or not HUCKSTER_KEY_RE.fullmatch(catalog_id):
+            unknown.append(value)
+            continue
+
+        if uid.casefold() not in seen:
+            seen.add(uid.casefold())
+            items.append({"uid": uid, "id": catalog_id})
 
     if unknown:
-        try:
-            catalog_items = await fetch_catalog_from_huckster()
-        except Exception as exc:
-            return JsonResponse({
-                "error": "Не удалось получить каталог для поиска uid",
-                "details": str(exc),
-            }, status=502)
+        return JsonResponse({
+            "error": "Не найдены товары в актуальном каталоге Huckster",
+            "unknown": unknown,
+        }, status=400)
 
-        catalog_map = {
-            str(item.get("uid", "")).casefold(): item.get("id")
-            for item in catalog_items
-        }
-
-        unresolved = []
-        for value in unknown:
-            catalog_id = catalog_map.get(value.casefold())
-            if catalog_id and HUCKSTER_KEY_RE.fullmatch(str(catalog_id)):
-                keys.append(str(catalog_id).lower())
-            else:
-                unresolved.append(value)
-
-        if unresolved:
-            return JsonResponse({
-                "error": "Не найдены uid в каталоге Huckster",
-                "unknown": unresolved,
-            }, status=400)
-
-    keys = list(dict.fromkeys(keys))
-    if not keys:
-        return JsonResponse({"error": "Не найдено ни одного товара"}, status=400)
-
-    results = await _run_many_keys(
-        keys,
-        mp_key=marketplace,
-        concurrency=CONCURRENCY,
-        max_retries=MAX_RETRIES,
-    )
-    return JsonResponse({"ok": True, "mp": marketplace, "requested": len(keys), "results": results})
+    result = await _process_send_items(marketplace, items)
+    return JsonResponse(result, status=200 if result.get("ok") else 502)
