@@ -1,14 +1,10 @@
 """Получение актуального каталога Huckster через авторизованную веб-сессию.
 
 Контракт Catalog_Get не дублируется вручную: открываем страницу каталога
-обычным браузером Playwright и перехватываем фактический POST-ответ.
+обычным браузером Playwright и перехватываем её фактический POST-ответ.
 """
 import asyncio
 from urllib.parse import urlsplit
-
-from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
-
-from . import runner
 
 
 CATALOG_GET_PATH = "/v2/Catalog_Get"
@@ -64,6 +60,10 @@ def parse_catalog_response(payload):
 
 
 async def fetch_catalog_from_huckster():
+    # Optional dependencies are imported only when the Huckster feature is used.
+    from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+    from . import runner
+
     state_file = runner.STATE_FILE
 
     async with async_playwright() as playwright:
@@ -80,7 +80,6 @@ async def fetch_catalog_from_huckster():
 
             await page.goto(runner.BASE_URL, wait_until="domcontentloaded")
 
-            # Если сессия закончилась, обновляем её обычным входом в веб-интерфейс.
             try:
                 await page.locator(runner.EMAIL_SEL).wait_for(
                     state="visible",
@@ -120,8 +119,6 @@ async def fetch_catalog_from_huckster():
                     return
 
             page.on("response", capture_catalog_response)
-
-            # Перезагрузка нужна, чтобы гарантированно перехватить запрос каталога.
             await page.goto(runner.BASE_URL, wait_until="domcontentloaded")
 
             try:
