@@ -30,7 +30,10 @@ class HucksterSendRecord(models.Model):
             )
         ]
         indexes = [
-            models.Index(fields=("marketplace", "status")),
+            models.Index(
+                fields=("marketplace", "status"),
+                name="huckster_ch_market_8a1f45_idx",
+            ),
         ]
 
     def __str__(self):
