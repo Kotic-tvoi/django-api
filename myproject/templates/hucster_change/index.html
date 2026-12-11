@@ -1,102 +1,77 @@
-{% load static %}
 <!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>Huckster • Проверка товаров</title>
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <title>Huckster • Корректировка цен</title>
   <style>
-    :root {
-      --bg:#0b1220; --card:#121a2b; --border:#1f2a44;
-      --text:#e8eefc; --muted:#9bb0d3; --accent:#3656d8;
-    }
-    body { background:var(--bg); color:var(--text); }
-    .panel { max-width:900px; margin:0 auto; padding:36px 20px; }
-    .card-dark { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:24px; }
-    .form-control { background:#0d162c; color:#fff; border:1px solid var(--border); }
-    .form-control:focus { background:#0d162c; color:#fff; }
-    .btn-market { background:var(--accent); color:#fff; border:0; min-height:48px; font-weight:600; }
-    .btn-market:hover { background:#4969eb; color:#fff; }
-    .output { background:#0d162c; border-radius:12px; padding:16px; white-space:pre-wrap;
-              overflow:auto; max-height:420px; color:#cde3ff; font:13px/1.5 monospace; }
-    .muted { color:var(--muted); }
+    :root{--bg:#0b1220;--card:#121a2b;--border:#263451;--text:#e8eefc;--muted:#9bb0d3;--accent:#4263eb;--green:#2bc48a;--red:#f16b73}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,Segoe UI,Arial}
+    .wrap{max-width:1080px;margin:0 auto;padding:30px 20px 48px}h1{font-size:28px;margin:0 0 6px}h2{font-size:18px;margin:0 0 14px}
+    p{margin:0;color:var(--muted)}.sub{margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:20px 0}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:20px}.metric{font-size:30px;font-weight:700;margin-top:8px}
+    .pill{display:inline-block;background:#1d3154;color:#bcd0ff;padding:4px 9px;border-radius:99px;font-size:12px}
+    .notice{border-left:3px solid var(--accent);background:#111d34;padding:14px 16px;border-radius:8px;margin:16px 0 20px}
+    textarea,select{width:100%;background:#0b1426;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:11px;font:inherit}
+    textarea{min-height:110px;resize:vertical}label{display:block;margin:12px 0 6px;color:var(--muted)}
+    button{border:0;border-radius:8px;background:var(--accent);color:white;padding:11px 16px;font:600 14px system-ui;cursor:pointer}
+    button:disabled{opacity:.55;cursor:wait}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+    .output{white-space:pre-wrap;background:#08111f;border:1px solid var(--border);border-radius:8px;padding:14px;margin-top:14px;min-height:48px;color:#cde3ff}
+    table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+    th{color:var(--muted);font-weight:600}.status-sent{color:var(--green)}.status-failed{color:var(--red)}.status-processing{color:#f5c76a}
+    .muted{color:var(--muted)}@media(max-width:600px){.wrap{padding:22px 12px}.card{padding:15px}h1{font-size:24px}}
   </style>
 </head>
 <body>
-  <main class="panel">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <div>
-        <h1 class="h3 mb-1">Huckster</h1>
-        <div class="muted">Ручная отправка товаров на проверку</div>
-      </div>
-      <a href="/" class="btn btn-outline-light btn-sm">На главную</a>
-    </div>
-
-    <section class="card-dark mb-4">
-      <label for="keys" class="form-label fw-semibold">Артикулы или Huckster ID</label>
-      <textarea id="keys" class="form-control mb-2" rows="6"
-        placeholder="маска_7Seconds&#10;ColdBTX150&#10;или 32-символьный ID"></textarea>
-      <div class="muted small mb-3">
-        Вставьте uid из каталога или 32-символьные ID. Каждый товар — с новой строки.
-      </div>
-      <div class="row g-2">
-        <div class="col-md-6">
-          <button class="btn btn-market w-100" onclick="sendSelected('wb')">
-            Скорректировать цены WB
-          </button>
-        </div>
-        <div class="col-md-6">
-          <button class="btn btn-market w-100" onclick="sendSelected('ozon')">
-            Скорректировать цены OZON
-          </button>
-        </div>
-      </div>
+<div class="wrap">
+  <h1>Huckster</h1>
+  <p class="sub">Проверка и корректировка цен Wildberries и Ozon</p>
+  <div class="notice">
+    <strong>Автоматический запуск из Google Таблиц</strong>
+    <p>Откройте меню <b>Huckster</b> и выберите «Скорректировать цены WB» или «Скорректировать цены OZON».
+    В работу попадают только строки с разницей строго больше 2 ₽. Успешно отправленные товары сохраняются в истории Django и повторно не отправляются.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><span class="pill">Wildberries</span><div class="metric">{{ sent_counts.wb|default:0 }}</div><p>Успешно отправлено на проверку</p><p class="muted">Артикул: K · Разница: I</p></div>
+    <div class="card"><span class="pill">Ozon</span><div class="metric">{{ sent_counts.ozon|default:0 }}</div><p>Успешно отправлено на проверку</p><p class="muted">Артикул: D · Разница: F</p></div>
+  </div>
+  <section class="card">
+    <h2>Ручная отправка товара</h2>
+    <p>Можно указать внутренний артикул (uid) из Catalog_Get или 32-символьный id Huckster. По одному значению на строку.</p>
+    <form id="manualForm">
       {% csrf_token %}
-    </section>
-
-    <section class="card-dark">
-      <div class="fw-semibold mb-3">Результат проверки</div>
-      <div id="result" class="output">Ожидание запуска...</div>
-    </section>
-  </main>
-
-  <script>
-    async function sendSelected(mp) {
-      const text = document.getElementById('keys').value.trim();
-      const output = document.getElementById('result');
-
-      if (!text) {
-        output.textContent = 'Сначала вставьте артикулы или Huckster ID.';
-        return;
-      }
-
-      output.textContent = 'Отправляем товары на проверку...';
-
-      const body = new FormData();
-      body.append('mp', mp);
-      body.append('keys', text);
-
-      const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
-
-      try {
-        const response = await fetch('/hucster/run-selected/', {
-          method: 'POST',
-          headers: { 'X-CSRFToken': csrf },
-          body
-        });
-
-        const data = await response.json();
-        output.textContent = JSON.stringify(data, null, 2);
-
-        if (!response.ok) {
-          output.textContent = 'Ошибка HTTP ' + response.status + '\n' +
-            JSON.stringify(data, null, 2);
-        }
-      } catch (error) {
-        output.textContent = 'Ошибка запроса: ' + error.message;
-      }
-    }
-  </script>
+      <label for="mp">Маркетплейс</label>
+      <select name="mp" id="mp"><option value="wb">Wildberries</option><option value="ozon">Ozon</option></select>
+      <label for="keys">Артикулы или id Huckster</label>
+      <textarea name="keys" id="keys" placeholder="маска_7Seconds&#10;4d3eea38f587af3c631c2f96c8ce1f6a"></textarea>
+      <div class="row"><button type="submit" id="sendButton">Отправить на проверку</button><span class="muted">Ручная отправка также учитывает историю повторов.</span></div>
+    </form>
+    <div id="result" class="output">Ожидание...</div>
+  </section>
+  <section class="card" style="margin-top:18px">
+    <h2>Последние отправки</h2>
+    {% if recent_records %}
+    <div style="overflow-x:auto"><table><thead><tr><th>Маркетплейс</th><th>Артикул</th><th>Статус</th><th>Дата</th><th>Ответ Huckster</th></tr></thead><tbody>
+    {% for record in recent_records %}
+    <tr><td>{{ record.get_marketplace_display }}</td><td>{{ record.uid }}</td><td class="status-{{ record.status }}">{{ record.get_status_display }}</td><td>{{ record.updated_at|date:"d.m.Y H:i" }}</td><td>{{ record.message|default:"—" }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+    {% else %}<p>История пока пустая.</p>{% endif %}
+  </section>
+</div>
+<script>
+function getCsrfToken(){const input=document.querySelector('[name=csrfmiddlewaretoken]');return input?input.value:'';}
+document.getElementById('manualForm').addEventListener('submit',async function(event){
+  event.preventDefault();
+  const button=document.getElementById('sendButton');const output=document.getElementById('result');
+  button.disabled=true;output.textContent='Выполняется отправка...';
+  try{
+    const response=await fetch('/hucster/run-selected/',{method:'POST',headers:{'X-CSRFToken':getCsrfToken()},body:new FormData(this)});
+    const data=await response.json();output.textContent=JSON.stringify(data,null,2);
+    if(!response.ok){output.textContent='Ошибка HTTP '+response.status+'\n'+output.textContent;}else{window.location.reload();}
+  }catch(error){output.textContent='Ошибка запроса: '+error.message;}
+  finally{button.disabled=false;}
+});
+</script>
 </body>
 </html>
