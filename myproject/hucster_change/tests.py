@@ -8,6 +8,10 @@ from .models import HucksterSendRecord
 from .views import catalog_api, send_to_hucster
 
 
+def response_data(response):
+    return json.loads(response.content.decode("utf-8"))
+
+
 class CatalogResponseTests(SimpleTestCase):
     def test_extracts_uid_and_id_from_catalog_get(self):
         catalog_id = "4d3eea38f587af3c631c2f96c8ce1f6a"
@@ -39,15 +43,14 @@ class HucsterApiTests(TransactionTestCase):
         self.api_key = "test-hucster-api-key"
 
     def make_request(self, payload, api_key=None):
-        headers = {}
-        if api_key:
-            headers["HTTP_X_API_KEY"] = api_key
-        return self.factory.post(
+        request = self.factory.post(
             "/hucster/send/",
             data=json.dumps(payload),
             content_type="application/json",
-            **headers,
         )
+        if api_key:
+            request.META["HTTP_X_API_KEY"] = api_key
+        return request
 
     async def test_rejects_request_without_api_key(self):
         request = self.make_request({
@@ -73,7 +76,7 @@ class HucsterApiTests(TransactionTestCase):
             response = await send_to_hucster(request)
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("mp", response.json()["error"])
+        self.assertIn("mp", response_data(response)["error"])
 
     async def test_sends_dynamic_catalog_id_and_uid(self):
         catalog_id = "4d3eea38f587af3c631c2f96c8ce1f6a"
@@ -96,10 +99,11 @@ class HucsterApiTests(TransactionTestCase):
             }]
             response = await send_to_hucster(request)
 
+        data = response_data(response)
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json()["ok"])
-        self.assertEqual(response.json()["sent"], 1)
-        self.assertEqual(response.json()["sentItems"][0]["uid"], "маска_7Seconds")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["sent"], 1)
+        self.assertEqual(data["sentItems"][0]["uid"], "маска_7Seconds")
         runner.assert_awaited_once_with(
             [catalog_id],
             mp_key="ozon",
@@ -128,9 +132,11 @@ class HucsterApiTests(TransactionTestCase):
             first_response = await send_to_hucster(self.make_request(payload, self.api_key))
             second_response = await send_to_hucster(self.make_request(payload, self.api_key))
 
-        self.assertEqual(first_response.json()["sent"], 1)
-        self.assertEqual(second_response.json()["sent"], 0)
-        self.assertEqual(second_response.json()["skipped"], 1)
+        first_data = response_data(first_response)
+        second_data = response_data(second_response)
+        self.assertEqual(first_data["sent"], 1)
+        self.assertEqual(second_data["sent"], 0)
+        self.assertEqual(second_data["skipped"], 1)
         self.assertEqual(runner.await_count, 1)
 
         record = await HucksterSendRecord.objects.aget(
@@ -140,10 +146,9 @@ class HucsterApiTests(TransactionTestCase):
         self.assertEqual(record.status, "sent")
 
     async def test_catalog_endpoint_returns_live_mapping(self):
-        request = self.factory.get(
-            "/hucster/catalog/",
-            HTTP_X_API_KEY=self.api_key,
-        )
+        request = self.factory.get("/hucster/catalog/")
+        request.META["HTTP_X_API_KEY"] = self.api_key
+
         expected = [{
             "id": "4d3eea38f587af3c631c2f96c8ce1f6a",
             "uid": "маска_7Seconds",
@@ -162,6 +167,7 @@ class HucsterApiTests(TransactionTestCase):
         ):
             response = await catalog_api(request)
 
+        data = response_data(response)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 1)
-        self.assertEqual(response.json()["items"][0]["uid"], "маска_7Seconds")
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["items"][0]["uid"], "маска_7Seconds")
