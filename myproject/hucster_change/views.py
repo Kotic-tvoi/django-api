@@ -20,7 +20,6 @@ HUCKSTER_KEY_RE = re.compile(r"^[a-f0-9]{32}$", re.IGNORECASE)
 
 
 async def _run_many_keys(keys, mp_key, concurrency, max_retries):
-    # Playwright загружается только при включённом модуле Huckster.
     from .runner import run_many_keys_with_back
 
     return await run_many_keys_with_back(
@@ -32,8 +31,17 @@ async def _run_many_keys(keys, mp_key, concurrency, max_retries):
 
 
 def hucster_page(request):
-    """Панель ручной отправки товаров на проверку Huckster."""
-    return render(request, "hucster_change/index.html")
+    """Панель Huckster: правила автоматизации и история отправок."""
+    recent_records = list(HucksterSendRecord.objects.all()[:30])
+    counts = {
+        "wb": HucksterSendRecord.objects.filter(marketplace="wb", status="sent").count(),
+        "ozon": HucksterSendRecord.objects.filter(marketplace="ozon", status="sent").count(),
+    }
+    return render(
+        request,
+        "hucster_change/index.html",
+        {"recent_records": recent_records, "sent_counts": counts},
+    )
 
 
 def run_all_ozon(request):
@@ -94,7 +102,7 @@ def _resolve_requested_keys(raw_values):
 
 
 def _reserve_send_records(marketplace, items):
-    """Атомарно резервирует отправки и не допускает повторной отправки товара."""
+    """Атомарно резервирует отправки и блокирует повторную отправку товара."""
     reserved = []
     skipped = []
     stale_before = timezone.now() - timedelta(minutes=45)
@@ -116,8 +124,8 @@ def _reserve_send_records(marketplace, items):
                     uid=item["uid"],
                 )
 
-            # Повтор разрешён только после неудачной попытки либо зависшей
-            # обработки старше 45 минут. Успешно отправленные товары не повторяем.
+            # Повтор допускается после ошибки либо если процесс завис более 45 минут.
+            # Успешно отправленные товары не отправляются повторно.
             is_stale = (
                 record.status == "processing"
                 and record.updated_at < stale_before
@@ -144,7 +152,7 @@ def _reserve_send_records(marketplace, items):
     return reserved, skipped
 
 
-def _finish_send_records(marketplace, records, results):
+def _finish_send_records(records, results):
     result_by_key = {
         str(item.get("key", "")).lower(): item
         for item in results
@@ -218,10 +226,7 @@ def _normalize_catalog_items(raw_items):
             continue
         seen.add(uid.casefold())
 
-        normalized.append({
-            "uid": uid,
-            "id": catalog_id,
-        })
+        normalized.append({"uid": uid, "id": catalog_id})
 
     return normalized, errors
 
@@ -229,7 +234,7 @@ def _normalize_catalog_items(raw_items):
 @csrf_exempt
 @require_api_key
 async def catalog_api(request):
-    """GET /hucster/catalog/ — актуальные uid/id из Catalog_Get."""
+    """GET /hucster/catalog/ — актуальные uid/id из ответа Catalog_Get."""
     if request.method != "GET":
         return JsonResponse({"error": "Метод должен быть GET"}, status=405)
 
@@ -242,11 +247,7 @@ async def catalog_api(request):
             "details": str(exc),
         }, status=502)
 
-    return JsonResponse({
-        "ok": True,
-        "count": len(items),
-        "items": items,
-    })
+    return JsonResponse({"ok": True, "count": len(items), "items": items})
 
 
 @csrf_exempt
@@ -255,12 +256,7 @@ async def send_to_hucster(request):
     """
     POST /hucster/send/
     Headers: X-API-Key
-
-    Основной формат:
-      {"mp":"wb", "items":[{"uid":"маска_7Seconds","id":"<32-char-id>"}]}
-
-    Совместимость:
-      {"mp":"wb", "keys":["<32-char-id>"]}
+    JSON: {"mp":"wb", "items":[{"uid":"маска_7Seconds","id":"<32-char-id>"}]}
     """
     if request.method != "POST":
         return JsonResponse({"error": "Метод должен быть POST"}, status=405)
@@ -282,8 +278,12 @@ async def send_to_hucster(request):
     if raw_items is not None:
         items, errors = _normalize_catalog_items(raw_items)
         if errors:
-            return JsonResponse({"error": "Некорректные элементы items", "details": errors}, status=400)
+            return JsonResponse({
+                "error": "Некорректные элементы items",
+                "details": errors,
+            }, status=400)
     else:
+        # Совместимость со старым форматом {mp, keys}.
         raw_values = payload.get("keys")
         if raw_values is None:
             raw_values = payload.get("key")
@@ -302,10 +302,7 @@ async def send_to_hucster(request):
             }, status=400)
 
         items = [
-            {
-                "uid": product_keys.get(key, key),
-                "id": key,
-            }
+            {"uid": product_keys.get(key, key), "id": key}
             for key in keys
         ]
 
@@ -325,6 +322,7 @@ async def send_to_hucster(request):
             "sent": 0,
             "skipped": len(skipped),
             "failed": 0,
+            "sentItems": [],
             "skippedItems": skipped,
             "failedItems": [],
             "results": [],
@@ -343,7 +341,7 @@ async def send_to_hucster(request):
         await sync_to_async(
             _finish_send_records,
             thread_sensitive=True,
-        )(marketplace, reserved, [])
+        )(reserved, [])
         return JsonResponse({
             "ok": False,
             "error": "Не удалось выполнить проверку Huckster",
@@ -353,7 +351,7 @@ async def send_to_hucster(request):
     sent, failed = await sync_to_async(
         _finish_send_records,
         thread_sensitive=True,
-    )(marketplace, reserved, results)
+    )(reserved, results)
 
     return JsonResponse({
         "ok": True,
@@ -367,3 +365,59 @@ async def send_to_hucster(request):
         "failedItems": failed,
         "results": results,
     })
+
+
+async def run_selected(request):
+    """Ручной запуск по uid или id, включая товары из актуального Catalog_Get."""
+    if request.method != "POST":
+        return JsonResponse({"error": "Метод должен быть POST"}, status=405)
+
+    marketplace = request.POST.get("mp", "").strip().lower()
+    if marketplace not in {"wb", "ozon"}:
+        return JsonResponse({"error": "mp должен быть wb или ozon"}, status=400)
+
+    values = [value.strip() for value in request.POST.get("keys", "").splitlines() if value.strip()]
+    keys, unknown, errors = _resolve_requested_keys(values)
+
+    if errors:
+        return JsonResponse({"error": errors[0]}, status=400)
+
+    if unknown:
+        try:
+            catalog_items = await fetch_catalog_from_huckster()
+        except Exception as exc:
+            return JsonResponse({
+                "error": "Не удалось получить каталог для поиска uid",
+                "details": str(exc),
+            }, status=502)
+
+        catalog_map = {
+            str(item.get("uid", "")).casefold(): item.get("id")
+            for item in catalog_items
+        }
+
+        unresolved = []
+        for value in unknown:
+            catalog_id = catalog_map.get(value.casefold())
+            if catalog_id and HUCKSTER_KEY_RE.fullmatch(str(catalog_id)):
+                keys.append(str(catalog_id).lower())
+            else:
+                unresolved.append(value)
+
+        if unresolved:
+            return JsonResponse({
+                "error": "Не найдены uid в каталоге Huckster",
+                "unknown": unresolved,
+            }, status=400)
+
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return JsonResponse({"error": "Не найдено ни одного товара"}, status=400)
+
+    results = await _run_many_keys(
+        keys,
+        mp_key=marketplace,
+        concurrency=CONCURRENCY,
+        max_retries=MAX_RETRIES,
+    )
+    return JsonResponse({"ok": True, "mp": marketplace, "requested": len(keys), "results": results})
